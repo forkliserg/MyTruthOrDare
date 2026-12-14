@@ -34,6 +34,11 @@ android {
     buildFeatures {
         compose = true
     }
+
+}
+
+base {
+    archivesName.set("MyTruthOrDare")
 }
 
 dependencies {
