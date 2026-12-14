@@ -77,6 +77,12 @@ data class EffectParticle(
     val phase: Float
 )
 
+sealed interface GameMode {
+    data object AllMix : GameMode
+    data object FriendsMix : GameMode
+    data class SingleLevel(val levelIndex: Int) : GameMode
+}
+
 enum class ScreenState { HOME, SETUP, GAME }
 enum class TurnPhase { CHOOSE, TASK }
 enum class CardType { NONE, TRUTH, DARE }
@@ -290,7 +296,7 @@ fun TruthOrDareRoot(
     val levels = remember(jsonString) { parseLevels(jsonString) }
 
     var currentScreen by remember { mutableStateOf(ScreenState.HOME) }
-    var selectedModeIndex by remember { mutableStateOf<Int?>(null) }
+    var selectedMode by remember { mutableStateOf<GameMode>(GameMode.AllMix) }
     var sessionPlayers by remember {
         mutableStateOf(defaultPlayerNames.map { Player(it) })
     }
@@ -330,10 +336,10 @@ fun TruthOrDareRoot(
             ScreenState.SETUP -> {
                 SetupScreen(
                     levels = levels,
-                    selectedModeIndex = selectedModeIndex,
+                    selectedMode = selectedMode,
                     useDefaultPlayers = useDefaultPlayers,
                     players = sessionPlayers,
-                    onSelectMode = { selectedModeIndex = it },
+                    onSelectMode = { selectedMode = it },
                     onPlayersChange = { sessionPlayers = it },
                     onBackToHome = { currentScreen = ScreenState.HOME },
                     onPlayClick = {
@@ -353,7 +359,7 @@ fun TruthOrDareRoot(
             ScreenState.GAME -> {
                 GameScreen(
                     levels = levels,
-                    selectedModeIndex = selectedModeIndex,
+                    selectedMode = selectedMode,
                     players = sessionPlayers,
                     onPlayersUpdate = { sessionPlayers = it },
                     onExitToSetup = { currentScreen = ScreenState.SETUP }
@@ -814,10 +820,10 @@ fun ThemePreviewCard(
 @Composable
 fun SetupScreen(
     levels: List<GameLevel>,
-    selectedModeIndex: Int?,
+    selectedMode: GameMode,
     useDefaultPlayers: Boolean,
     players: List<Player>,
-    onSelectMode: (Int?) -> Unit,
+    onSelectMode: (GameMode) -> Unit,
     onPlayersChange: (List<Player>) -> Unit,
     onBackToHome: () -> Unit,
     onPlayClick: () -> Unit
@@ -825,17 +831,30 @@ fun SetupScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
-    val totalModes = levels.size + 1
-    val initialModePage = if (selectedModeIndex == null) 0 else selectedModeIndex + 1
+    // 0 = Полная игра (1-6), 1 = Компания (1-2), 2..7 = Уровни 1..6
+    val totalModes = levels.size + 2
+    val initialModePage = when (selectedMode) {
+        GameMode.AllMix -> 0
+        GameMode.FriendsMix -> 1
+        is GameMode.SingleLevel -> selectedMode.levelIndex + 2
+    }
     val modePagerState = rememberPagerState(initialPage = initialModePage, pageCount = { totalModes })
 
     LaunchedEffect(modePagerState.currentPage) {
-        val page = modePagerState.currentPage
-        onSelectMode(if (page == 0) null else page - 1)
+        val mode = when (val page = modePagerState.currentPage) {
+            0 -> GameMode.AllMix
+            1 -> GameMode.FriendsMix
+            else -> GameMode.SingleLevel(page - 2)
+        }
+        onSelectMode(mode)
     }
 
     val totalTruths = remember(levels) { levels.sumOf { it.truths.size } }
     val totalDares = remember(levels) { levels.sumOf { it.dares.size } }
+
+    val friendsLevels = remember(levels) { levels.filter { it.level == 1 || it.level == 2 } }
+    val friendsTruths = remember(friendsLevels) { friendsLevels.sumOf { it.truths.size } }
+    val friendsDares = remember(friendsLevels) { friendsLevels.sumOf { it.dares.size } }
 
     Column(
         modifier = Modifier
@@ -895,33 +914,47 @@ fun SetupScreen(
                         pageSpacing = 14.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) { page ->
-                        if (page == 0) {
-                            BigModeCard(
+                        when (page) {
+                            0 -> BigModeCard(
                                 badge = "МИКС • ВСЕ УРОВНИ",
                                 imageRes = R.drawable.mode_mix,
                                 title = "Полная игра",
-                                description = "Случайные задания из всех ${levels.size} уровней — от лёгкого разогрева до огня.",
+                                description = "Случайные задания из всех ${levels.size} уровней — от весёлого старта до огня.",
                                 stats = "$totalTruths уникальных правд • $totalDares действий",
-                                selected = selectedModeIndex == null,
-                                onClick = { onSelectMode(null) }
+                                selected = selectedMode is GameMode.AllMix,
+                                onClick = { onSelectMode(GameMode.AllMix) }
                             )
-                        } else {
-                            val lvl = levels[page - 1]
-                            val imageRes = when (lvl.level) {
-                                1 -> R.drawable.mode_level_1
-                                2 -> R.drawable.mode_level_2
-                                3 -> R.drawable.mode_level_3
-                                else -> R.drawable.mode_level_4
+
+                            1 -> BigModeCard(
+                                badge = "КОМПАНИЯ • УРОВНИ 1–2",
+                                imageRes = R.drawable.mode_friends_mix,
+                                title = "Друзья и компания",
+                                description = "Микс 1-го и 2-го уровней: смех, знакомство и смелые признания без перебора.",
+                                stats = "$friendsTruths уникальных правд • $friendsDares действий",
+                                selected = selectedMode is GameMode.FriendsMix,
+                                onClick = { onSelectMode(GameMode.FriendsMix) }
+                            )
+
+                            else -> {
+                                val lvl = levels[page - 2]
+                                val imageRes = when (lvl.level) {
+                                    1 -> R.drawable.mode_friends_1
+                                    2 -> R.drawable.mode_friends_2
+                                    3 -> R.drawable.mode_level_1
+                                    4 -> R.drawable.mode_level_2
+                                    5 -> R.drawable.mode_level_3
+                                    else -> R.drawable.mode_level_4
+                                }
+                                BigModeCard(
+                                    badge = "УРОВЕНЬ ${lvl.level}",
+                                    imageRes = imageRes,
+                                    title = lvl.name,
+                                    description = lvl.goal,
+                                    stats = "${lvl.truths.size} уникальных правд • ${lvl.dares.size} действий",
+                                    selected = selectedMode == GameMode.SingleLevel(page - 2),
+                                    onClick = { onSelectMode(GameMode.SingleLevel(page - 2)) }
+                                )
                             }
-                            BigModeCard(
-                                badge = "УРОВЕНЬ ${lvl.level}",
-                                imageRes = imageRes,
-                                title = lvl.name,
-                                description = lvl.goal,
-                                stats = "${lvl.truths.size} уникальных правд • ${lvl.dares.size} действий",
-                                selected = selectedModeIndex == (page - 1),
-                                onClick = { onSelectMode(page - 1) }
-                            )
                         }
                     }
 
@@ -1117,7 +1150,6 @@ fun BigModeCard(
                     }
                 }
 
-                // Картинка уровня на затемнённом фоне в цвет темы
                 Box(
                     modifier = Modifier
                         .size(136.dp)
@@ -1183,7 +1215,7 @@ fun BigModeCard(
 @Composable
 fun GameScreen(
     levels: List<GameLevel>,
-    selectedModeIndex: Int?,
+    selectedMode: GameMode,
     players: List<Player>,
     onPlayersUpdate: (List<Player>) -> Unit,
     onExitToSetup: () -> Unit
@@ -1210,19 +1242,25 @@ fun GameScreen(
         }
     }
 
-    val activeTruths = remember(levels, selectedModeIndex) {
-        if (selectedModeIndex == null) {
-            levels.flatMap { it.truths }.distinct()
-        } else {
-            levels[selectedModeIndex].truths
+    val activeTruths = remember(levels, selectedMode) {
+        when (selectedMode) {
+            GameMode.AllMix -> levels.flatMap { it.truths }.distinct()
+            GameMode.FriendsMix -> levels.filter { it.level == 1 || it.level == 2 }.flatMap { it.truths }.distinct()
+            is GameMode.SingleLevel -> levels[selectedMode.levelIndex].truths
         }
     }
-    val activeDares = remember(levels, selectedModeIndex) {
-        if (selectedModeIndex == null) {
-            levels.flatMap { it.dares }.distinctBy { it.text }
-        } else {
-            levels[selectedModeIndex].dares
+    val activeDares = remember(levels, selectedMode) {
+        when (selectedMode) {
+            GameMode.AllMix -> levels.flatMap { it.dares }.distinctBy { it.text }
+            GameMode.FriendsMix -> levels.filter { it.level == 1 || it.level == 2 }.flatMap { it.dares }.distinctBy { it.text }
+            is GameMode.SingleLevel -> levels[selectedMode.levelIndex].dares
         }
+    }
+
+    val modeLabel = when (selectedMode) {
+        GameMode.AllMix -> "Все уровни (1–6)"
+        GameMode.FriendsMix -> "Компания (1–2)"
+        is GameMode.SingleLevel -> levels[selectedMode.levelIndex].name.substringBefore(" (")
     }
 
     val activePlayer = players[currentPlayerIndex]
@@ -1234,7 +1272,7 @@ fun GameScreen(
                 usedTruths.clear()
                 available = activeTruths
             }
-            val picked = available.random()
+            val picked = available.randomOrNull() ?: "Нет вопросов"
             usedTruths.add(picked)
             currentQuestion = picked
             currentCategory = ""
@@ -1244,10 +1282,15 @@ fun GameScreen(
                 usedDares.clear()
                 available = activeDares
             }
-            val picked = available.random()
-            usedDares.add(picked.text)
-            currentQuestion = picked.text
-            currentCategory = picked.category
+            val picked = available.randomOrNull()
+            if (picked != null) {
+                usedDares.add(picked.text)
+                currentQuestion = picked.text
+                currentCategory = picked.category
+            } else {
+                currentQuestion = "Нет заданий"
+                currentCategory = ""
+            }
         }
         activeCardType = type
         turnPhase = TurnPhase.TASK
@@ -1301,9 +1344,11 @@ fun GameScreen(
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)
             ) {
                 Text(
-                    text = if (selectedModeIndex == null) "Все уровни" else levels[selectedModeIndex].name.substringBefore(" ("),
+                    text = modeLabel,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                 )
             }
@@ -1354,7 +1399,7 @@ fun GameScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(vertical = 16.dp),
+                .padding(top = 14.dp, bottom = 10.dp),
             contentAlignment = Alignment.Center
         ) {
             AnimatedContent(
@@ -1429,7 +1474,12 @@ fun GameScreen(
                                     (fadeOut(tween(180)) + scaleOut(targetScale = 0.94f))
                         },
                         label = "taskCard"
-                    ) { _ ->
+                    ) { currentCardId ->
+                        val cardScrollState = rememberScrollState()
+                        LaunchedEffect(currentCardId) {
+                            cardScrollState.scrollTo(0)
+                        }
+
                         Card(
                             shape = RoundedCornerShape(28.dp),
                             colors = CardDefaults.cardColors(
@@ -1443,7 +1493,7 @@ fun GameScreen(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .padding(24.dp)
-                                    .verticalScroll(rememberScrollState()),
+                                    .verticalScroll(cardScrollState),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
                             ) {
@@ -1505,35 +1555,6 @@ fun GameScreen(
                                         )
                                     }
                                 }
-
-                                Spacer(Modifier.height(24.dp))
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = { nextTurn(completed = false) },
-                                        modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(16.dp),
-                                        colors = ButtonDefaults.outlinedButtonColors(
-                                            contentColor = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    ) {
-                                        Text("✕ Пропуск")
-                                    }
-                                    Button(
-                                        onClick = { nextTurn(completed = true) },
-                                        modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(16.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = Color(0xFF16A34A),
-                                            contentColor = Color.White
-                                        )
-                                    ) {
-                                        Text("✓ Выполнено")
-                                    }
-                                }
                             }
                         }
                     }
@@ -1546,23 +1567,59 @@ fun GameScreen(
             enter = fadeIn() + slideInVertically { it / 2 },
             exit = fadeOut() + slideOutVertically { it / 2 }
         ) {
-            Button(
-                onClick = { pickTask(activeCardType) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(56.dp),
-                shape = RoundedCornerShape(18.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = accentColor
-                ),
-                border = BorderStroke(1.5.dp, accentColor.copy(alpha = 0.65f))
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "↻  СМЕНИТЬ ЗАДАНИЕ",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { nextTurn(completed = false) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        )
+                    ) {
+                        Text("✕ Пропуск", fontWeight = FontWeight.SemiBold)
+                    }
+                    Button(
+                        onClick = { nextTurn(completed = true) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF16A34A),
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Text("✓ Выполнено", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                Button(
+                    onClick = { pickTask(activeCardType) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        contentColor = accentColor
+                    ),
+                    border = BorderStroke(1.5.dp, accentColor.copy(alpha = 0.65f))
+                ) {
+                    Text(
+                        text = "↻  СМЕНИТЬ ЗАДАНИЕ",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
     }
